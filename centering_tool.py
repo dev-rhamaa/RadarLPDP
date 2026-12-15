@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Mini app centering motor servo KYDAS4801A.
+"""Mini app centering & kalibrasi permanen motor servo KYDAS4801A.
 
 Dua tombol (KIRI / KANAN) untuk menggeser motor sedikit demi sedikit sampai antena
-menghadap tengah (90 deg). Setelah pas, tutup tool ini lalu jalankan ``main.py``:
-radar otomatis memakai posisi motor saat itu sebagai titik tengah (tidak ada nilai tengah
-yang perlu disalin ke ``config.py``). "Tandai TENGAH" hanya memindahkan jendela batas
-1 putaran di tool ini ke posisi sekarang.
+menghadap tengah (90 deg).
+- Klik "Simpan TENGAH (90 deg)" untuk menyimpan posisi absolut saat ini secara PERMANEN ke
+  ``servo_calibration.json``. Selama baterai encoder terpasang, ``main.py`` akan selalu
+  memakai titik tengah ini walau listrik mati mendadak di sudut mana pun.
+- Jika suatu saat baterai habis / perlu kalibrasi manual ulang, geser lagi antena ke 90 deg
+  lalu klik "Simpan TENGAH (90 deg)", atau klik "Hapus Kalibrasi" agar ``main.py`` kembali
+  memakai posisi motor saat pertama dinyalakan (mode manual sementara).
 
 Batas gerak: total 1 putaran antena = 10.485.760 counts (+-5.242.880 dari titik tengah).
 
@@ -30,7 +33,14 @@ from typing import Any, Dict, Optional
 import dearpygui.dearpygui as dpg
 import serial
 
-from app.servo_controller import disable_servo, read_position, send_position
+from app.servo_controller import (
+    clear_calibrated_center,
+    disable_servo,
+    load_calibrated_center,
+    read_position,
+    save_calibrated_center,
+    send_position,
+)
 from config import BAUD_RATE, SERIAL_PORT
 
 # --- Skala dari datasheet (ENCODER.pdf: 17-bit single-turn + gearbox 80:1) ---
@@ -72,6 +82,7 @@ _state: Dict[str, Any] = {
     "position": None,     # counts, hasil baca driver
     "target": None,       # counts, target terakhir yang dikirim
     "anchor": None,       # titik tengah jendela 1 putaran
+    "saved_center": load_calibrated_center(),  # kalibrasi permanen di servo_calibration.json
     "msg": "",
 }
 _cmds: "queue.Queue[tuple]" = queue.Queue()
@@ -110,13 +121,22 @@ def _worker_loop(port: str, stop_event: threading.Event) -> None:
                 _set(connected=False, status=f"{port}: driver tidak merespons")
                 return
 
+            saved = load_calibrated_center()
+            if saved is not None:
+                anchor_init = saved
+                init_msg = "Kalibrasi permanen dimuat. Klik 'Ke TENGAH' atau geser & simpan ulang."
+            else:
+                anchor_init = pos
+                init_msg = "Belum ada kalibrasi permanen. Geser ke 90 deg lalu klik 'Simpan TENGAH'."
+
             _set(
                 connected=True,
                 status=f"Terhubung ({port})",
                 position=pos,
                 target=pos,
-                anchor=pos,
-                msg="Posisi saat ini dijadikan acuan jendela 1 putaran.",
+                anchor=anchor_init,
+                saved_center=saved,
+                msg=init_msg,
             )
 
             while not stop_event.is_set():
@@ -139,13 +159,42 @@ def _worker_loop(port: str, stop_event: threading.Event) -> None:
                         else:
                             _set(msg="Gagal mengirim perintah ke driver.")
                     elif cmd[0] == "set_center":
-                        # Titik tengah baru = posisi riil sekarang; jendela dipindah ke sini.
-                        _set(
-                            anchor=snap["position"],
-                            target=snap["position"],
-                            msg=f"TENGAH ditandai: {snap['position']} counts.",
-                        )
-                        print(f"[centering] TENGAH (90 deg) = {snap['position']} counts")
+                        # Simpan posisi riil sekarang sebagai titik tengah permanen (90 deg).
+                        new_center = snap["position"]
+                        if save_calibrated_center(new_center):
+                            _set(
+                                anchor=new_center,
+                                target=new_center,
+                                saved_center=new_center,
+                                msg=f"TENGAH permanen disimpan: {new_center} counts (servo_calibration.json).",
+                            )
+                            print(f"[centering] TENGAH permanen (90 deg) = {new_center} counts")
+                        else:
+                            _set(msg="Gagal menyimpan kalibrasi ke servo_calibration.json.")
+                    elif cmd[0] == "go_center":
+                        saved_pos = snap["saved_center"]
+                        if saved_pos is None:
+                            _set(msg="Belum ada kalibrasi permanen yang tersimpan.")
+                        else:
+                            limited = clamp_target(saved_pos, snap["position"])
+                            if send_position(ser, limited):
+                                _set(
+                                    target=limited,
+                                    anchor=saved_pos,
+                                    msg=f"Menuju TENGAH tersimpan ({saved_pos} counts)...",
+                                )
+                            else:
+                                _set(msg="Gagal mengirim perintah ke driver.")
+                    elif cmd[0] == "clear_center":
+                        if clear_calibrated_center():
+                            _set(
+                                saved_center=None,
+                                anchor=snap["position"],
+                                target=snap["position"],
+                                msg="Kalibrasi permanen dihapus. main.py akan pakai posisi saat start.",
+                            )
+                        else:
+                            _set(msg="Gagal menghapus file kalibrasi.")
                     elif cmd[0] == "disable":
                         disable_servo(ser)
                         _set(msg="Motor di-DISABLE (dilepas). Klik KIRI/KANAN untuk aktif lagi.")
@@ -200,6 +249,22 @@ def _on_set_center() -> None:
         _cmds.put(("set_center",))
 
 
+def _on_go_center() -> None:
+    if _snapshot()["connected"]:
+        _cmds.put(("go_center",))
+
+
+def _on_clear_center() -> None:
+    if _snapshot()["connected"]:
+        _cmds.put(("clear_center",))
+    else:
+        if clear_calibrated_center():
+            _set(
+                saved_center=None,
+                msg="Kalibrasi permanen dihapus. main.py akan pakai posisi saat start.",
+            )
+
+
 def _on_disable() -> None:
     if _snapshot()["connected"]:
         _cmds.put(("disable",))
@@ -244,9 +309,16 @@ def build_ui() -> None:
         dpg.add_spacer(height=6)
 
         with dpg.group(horizontal=True):
-            dpg.add_button(label="Tandai TENGAH (90 deg)", callback=_on_set_center,
+            dpg.add_button(label="Simpan TENGAH (90 deg)", callback=_on_set_center,
                            width=170, height=36)
             dpg.add_button(label="DISABLE motor", callback=_on_disable, width=170, height=36)
+        dpg.add_spacer(height=4)
+
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="Ke TENGAH (90 deg)", callback=_on_go_center,
+                           width=170, height=32)
+            dpg.add_button(label="Hapus Kalibrasi", callback=_on_clear_center,
+                           width=170, height=32)
         dpg.add_spacer(height=6)
 
         dpg.add_text("", tag="center_text", color=(120, 220, 120))
@@ -259,7 +331,14 @@ def update_ui() -> None:
     dpg.set_value("step_info", f"= {_step_counts()} counts per klik")
     dpg.set_value("msg_text", snap["msg"])
 
-    pos, anchor = snap["position"], snap["anchor"]
+    pos, anchor, saved = snap["position"], snap["anchor"], snap["saved_center"]
+    if saved is not None:
+        dpg.set_value("center_text", f"Kalibrasi permanen (90 deg): {saved} counts")
+        dpg.configure_item("center_text", color=(120, 220, 120))
+    else:
+        dpg.set_value("center_text", "Kalibrasi permanen: belum ada (mode posisi start)")
+        dpg.configure_item("center_text", color=(255, 200, 80))
+
     if snap["connected"] and pos is not None and anchor is not None:
         rel = pos - anchor
         dpg.set_value("pos_text", f"{pos}")
@@ -267,17 +346,15 @@ def update_ui() -> None:
         frac = (rel + HALF_TRAVEL_COUNTS) / MAX_TRAVEL_COUNTS
         dpg.set_value("travel_bar", max(0.0, min(1.0, frac)))
         dpg.configure_item("travel_bar", overlay=f"{rel:+d} / +-{HALF_TRAVEL_COUNTS}")
-        dpg.set_value("center_text", f"Titik TENGAH saat ini: {anchor} counts")
     else:
         dpg.set_value("pos_text", "-")
         dpg.set_value("rel_text", "-")
-        dpg.set_value("center_text", "")
 
 
 def main() -> None:
     dpg.create_context()
     build_ui()
-    dpg.create_viewport(title="Centering Motor Servo", width=420, height=620)
+    dpg.create_viewport(title="Centering Motor Servo", width=420, height=670)
     dpg.setup_dearpygui()
     dpg.set_primary_window("main_window", True)
     dpg.show_viewport()

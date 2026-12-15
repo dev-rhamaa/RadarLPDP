@@ -116,8 +116,9 @@ BAUD_RATE: int = 115200
 """Serial baud rate for KYDAS4801A servo communication (115200 bps)."""
 
 # KYDAS4801A Servo parameters (Encoder absolut 17-bit Reagle SRMA46 + gearbox 80:1).
-# Titik tengah (90 deg) TIDAK di-hardcode: servo_controller mengambilnya dari posisi motor
-# saat aplikasi pertama kali terhubung. Semua target dihitung relatif terhadap titik itu.
+# Titik tengah (90 deg) dibaca dari kalibrasi permanen di servo_calibration.json (diatur lewat
+# centering_tool.py). Jika belum ada / dihapus, servo_controller otomatis fallback ke posisi
+# motor saat aplikasi pertama kali terhubung. Semua target dihitung relatif terhadap titik itu.
 # Resolusi penuh: 2^17 (131.072 counts/putaran motor) * 80 (gearbox) = 10.485.760 counts/putaran antena.
 # Arah: counts positif = kiri (sudut mengecil), counts negatif = kanan.
 SERVO_COUNTS_PER_DEG: float = (131_072 * 80) / 360.0  # ~29127.11 counts per derajat antena

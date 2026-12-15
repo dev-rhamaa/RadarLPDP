@@ -82,8 +82,12 @@ def test_mapping_matches_17bit_gearbox_scale():
 
 # ------------------------------------------------------------------ worker
 
-def _run_worker(monkeypatch, tmp_path, start_position, seconds, state_updates):
+def _run_worker(monkeypatch, tmp_path, start_position, seconds, state_updates, calibrated_center=None):
     monkeypatch.setattr(sc, "STATE_FILE", str(tmp_path / "servo_state.json"))
+    cal_file = str(tmp_path / "servo_calibration.json")
+    monkeypatch.setattr(sc, "CALIBRATION_FILE", cal_file)
+    if calibrated_center is not None:
+        sc.save_calibrated_center(calibrated_center, cal_file)
     monkeypatch.setattr(sc, "POLL_INTERVAL", 0.001)
     driver = FakeDriver(start_position)
     monkeypatch.setattr(sc.serial, "Serial", driver)
@@ -173,3 +177,59 @@ def test_state_file_has_no_absolute_counts(monkeypatch, tmp_path):
     state = sc.get_servo_state()
     assert "target_counts" not in state and "active_target" not in state
     assert state["target_deg"] == 90.0 and state["running"] is False
+
+
+# ------------------------------------------------------------------ permanent calibration
+
+def test_calibration_save_load_clear(tmp_path):
+    cal_file = str(tmp_path / "servo_calibration.json")
+    assert sc.load_calibrated_center(cal_file) is None
+
+    assert sc.save_calibrated_center(-123_456, cal_file) is True
+    assert sc.load_calibrated_center(cal_file) == -123_456
+
+    assert sc.clear_calibrated_center(cal_file) is True
+    assert sc.load_calibrated_center(cal_file) is None
+
+
+def test_calibration_ignores_corrupt_file(tmp_path):
+    cal_file = tmp_path / "servo_calibration.json"
+    cal_file.write_text("{not-valid-json", encoding="utf-8")
+    assert sc.load_calibrated_center(str(cal_file)) is None
+
+    cal_file.write_text('{"center_counts": true}', encoding="utf-8")
+    assert sc.load_calibrated_center(str(cal_file)) is None
+
+
+def test_worker_uses_permanent_calibration_and_returns_home(monkeypatch, tmp_path):
+    """Jika kalibrasi permanen ada, motor yang mati di 150 deg langsung balik ke 90 deg asli."""
+    saved_center = 100_000
+    # Simulasikan motor terakhir mati saat berada di 150 deg (kanan)
+    off_center_start = sc.degrees_to_counts(150.0, saved_center)
+
+    driver, angles = _run_worker(
+        monkeypatch, tmp_path, off_center_start, seconds=1.2,
+        state_updates=[],
+        calibrated_center=saved_center,
+    )
+    # Sudut pertama yang terbaca harus ~150 deg (posisi riil), lalu motor diarahkan ke saved_center (90 deg)
+    assert angles[0] == pytest.approx(150.0, abs=0.5)
+    assert driver.sent_targets[0] == saved_center
+    assert driver.position == saved_center
+    assert angles[-1] == pytest.approx(90.0, abs=0.1)
+
+
+def test_worker_sweeps_around_permanent_center_not_startup_pos(monkeypatch, tmp_path):
+    """Sapuan 30..150 deg tetap berpusat pada kalibrasi permanen meski start dari posisi miring."""
+    saved_center = -50_000
+    start_at_120 = sc.degrees_to_counts(120.0, saved_center)
+
+    driver, angles = _run_worker(
+        monkeypatch, tmp_path, start_at_120, seconds=2.0,
+        state_updates=[(0.4, lambda: sc.set_servo_running(True))],
+        calibrated_center=saved_center,
+    )
+    assert sc.degrees_to_counts(30.0, saved_center) in driver.sent_targets
+    assert sc.degrees_to_counts(150.0, saved_center) in driver.sent_targets
+    assert min(angles) == pytest.approx(30.0, abs=0.5)
+    assert max(angles) == pytest.approx(150.0, abs=0.5)

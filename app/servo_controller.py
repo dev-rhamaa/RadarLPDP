@@ -3,14 +3,16 @@
 
 Provides both Auto Scan and Manual Target positioning with state persistence in servo_state.json.
 
-Titik tengah (90 deg) TIDAK di-hardcode. Saat worker pertama kali terhubung, posisi motor
-saat itu dibaca (ED 08) dan dipakai sebagai titik tengah ("center_counts"). Semua target
-dihitung relatif terhadap titik itu dengan skala SERVO_COUNTS_PER_DEG:
+Titik tengah (90 deg) diambil dari kalibrasi permanen di ``servo_calibration.json`` (dibuat lewat
+``centering_tool.py``) karena encoder absolut multi-turn menyimpan posisi secara permanen dengan
+baterai. Jika ``servo_calibration.json`` belum ada atau dihapus (misalnya saat baterai habis dan
+ingin kalibrasi manual sementara), worker otomatis fallback memakai posisi motor saat pertama
+terhubung (ED 08) sebagai titik tengah ("center_counts").
+
+Semua target dihitung relatif terhadap titik tengah itu dengan skala SERVO_COUNTS_PER_DEG:
     counts = center + (90 - derajat) * SERVO_COUNTS_PER_DEG
 Counts positif = kiri (sudut mengecil), counts negatif = kanan (sudut membesar).
-Saat motor STOP, motor kembali ke titik tengah (90 deg). Karena motor selalu parkir di 90 deg
-saat mati, posisi saat aplikasi dibuka = titik tengah. Pastikan antena di 90 deg sebelum
-menjalankan aplikasi (bisa diatur lewat centering_tool.py).
+Saat motor STOP, motor kembali ke titik tengah (90 deg).
 """
 
 import json
@@ -48,6 +50,7 @@ POLL_INTERVAL = SERVO_POLL_INTERVAL      # ~12.5 Hz angle refresh rate
 RESPONSE_TIMEOUT = 1.0                   # Response deadline for query
 
 STATE_FILE = str(PROJECT_ROOT / "servo_state.json")
+CALIBRATION_FILE = str(PROJECT_ROOT / "servo_calibration.json")
 
 QUERY_POSITION = bytes.fromhex("ED 08 00 00 00 00 00 00")
 DISABLE_PACKET = bytes.fromhex("E0 00 00 00 00 00 00 00")
@@ -132,6 +135,54 @@ def read_position(
         pass
 
     return None
+
+
+def load_calibrated_center(path: Optional[str] = None) -> Optional[int]:
+    """Read permanent center_counts (90 deg) from calibration file, or None if not calibrated."""
+    cal_path = path or CALIBRATION_FILE
+    if not os.path.exists(cal_path):
+        return None
+    try:
+        with open(cal_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and "center_counts" in data:
+            val = data["center_counts"]
+            if isinstance(val, int) and not isinstance(val, bool):
+                return val
+    except Exception as e:
+        print(f"[servo] Gagal membaca kalibrasi permanen ({cal_path}): {e}")
+    return None
+
+
+def save_calibrated_center(center_counts: int, path: Optional[str] = None) -> bool:
+    """Persist permanent center_counts (90 deg) to calibration file."""
+    cal_path = path or CALIBRATION_FILE
+    payload = {
+        "center_counts": int(center_counts),
+        "updated_at": time.time(),
+    }
+    try:
+        with open(cal_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        print(f"[servo] Kalibrasi permanen (90 deg) disimpan: {int(center_counts)} counts -> {cal_path}")
+        return True
+    except Exception as e:
+        print(f"[servo] Gagal menyimpan kalibrasi permanen ({cal_path}): {e}")
+        return False
+
+
+def clear_calibrated_center(path: Optional[str] = None) -> bool:
+    """Remove permanent calibration file so worker falls back to startup motor position."""
+    cal_path = path or CALIBRATION_FILE
+    if not os.path.exists(cal_path):
+        return True
+    try:
+        os.remove(cal_path)
+        print(f"[servo] Kalibrasi permanen dihapus ({cal_path}).")
+        return True
+    except Exception as e:
+        print(f"[servo] Gagal menghapus kalibrasi permanen ({cal_path}): {e}")
+        return False
 
 
 def get_servo_state() -> Dict[str, Any]:
@@ -258,11 +309,24 @@ def run_servo_angle_worker(
                     time.sleep(1.0)
                     continue
 
-                # Titik tengah = posisi motor saat pertama terhubung (motor parkir di 90 deg saat mati).
-                # Tidak diambil ulang saat reconnect supaya tidak bergeser ke tengah sapuan.
+                # Titik tengah = kalibrasi permanen (servo_calibration.json) jika ada;
+                # jika belum ada / dihapus, fallback ke posisi motor saat pertama terhubung.
+                # Tidak diambil ulang saat reconnect supaya tidak bergeser di tengah sapuan.
                 if center_counts is None:
-                    center_counts = current_position
-                    print(f"[servo] Titik tengah (90 deg) = {center_counts} counts (posisi motor saat ini).")
+                    saved_center = load_calibrated_center()
+                    if saved_center is not None:
+                        center_counts = saved_center
+                        init_deg_now = counts_to_degrees(current_position, center_counts)
+                        print(
+                            f"[servo] Titik tengah (90 deg) permanen = {center_counts} counts "
+                            f"(posisi motor saat ini: {current_position} counts / {init_deg_now:.1f} deg)."
+                        )
+                    else:
+                        center_counts = current_position
+                        print(
+                            f"[servo] Belum ada kalibrasi permanen; titik tengah (90 deg) = "
+                            f"{center_counts} counts (posisi motor saat ini)."
+                        )
                 center = center_counts
                 target_sweep_min = degrees_to_counts(SWEEP_MIN_DEG, center)  # kiri (30 deg)
                 target_sweep_max = degrees_to_counts(SWEEP_MAX_DEG, center)  # kanan (150 deg)
