@@ -20,7 +20,7 @@ def _value_cell(tag: str) -> None:
 
 def create_metrics_widget(parent: int | str, width: int, height: int) -> None:
     card_header(parent, "Targets", f"{FMCW_BEAT_MIN_KHZ:.0f} kHz - {FMCW_BEAT_MAX_KHZ / 1000:.0f} MHz"
-                f"  ·  max {RADAR_MAX_RANGE:.0f} km")
+                f"  ·  max {RADAR_MAX_RANGE:.0f} km", subtitle_tag="metrics_header_subtitle")
 
     with dpg.group(parent=parent):
         dpg.add_spacer(height=2)
@@ -30,7 +30,7 @@ def create_metrics_widget(parent: int | str, width: int, height: int) -> None:
             bind_last_item_font(FONT_DISPLAY)
             with dpg.group():
                 dpg.add_spacer(height=8)
-                dpg.add_text("km  ·  CH0 target range", color=THEME_COLORS["text_muted"])
+                dpg.add_text("km  ·  CH0 target range", tag="metric_range_unit", color=THEME_COLORS["text_muted"])
 
         dpg.add_spacer(height=6)
         _section_label("Detection")

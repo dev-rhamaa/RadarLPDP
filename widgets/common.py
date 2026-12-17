@@ -13,7 +13,7 @@ from config import THEME_COLORS
 
 
 def card_header(parent, title: str, subtitle: str = "", readout_tag: Optional[str] = None,
-                readout_default: str = "") -> None:
+                readout_default: str = "", subtitle_tag: Optional[str] = None) -> None:
     """Card title row: bold title + muted subtitle, with an optional right-aligned mono read-out.
 
     The read-out sits in a 2-column stretch table so it stays right-aligned at any width.
@@ -34,8 +34,11 @@ def card_header(parent, title: str, subtitle: str = "", readout_tag: Optional[st
             with dpg.group(horizontal=True, horizontal_spacing=8):
                 dpg.add_text(title, color=THEME_COLORS["text"])
                 bind_last_item_font(FONT_BOLD)
-                if subtitle:
-                    dpg.add_text(subtitle, color=THEME_COLORS["text_muted"])
+                if subtitle or subtitle_tag:
+                    kwargs = {"color": THEME_COLORS["text_muted"]}
+                    if subtitle_tag:
+                        kwargs["tag"] = subtitle_tag
+                    dpg.add_text(subtitle, **kwargs)
             if readout_tag:
                 dpg.add_text(readout_default, tag=readout_tag, color=THEME_COLORS["text_muted"])
                 bind_last_item_font(FONT_MONO)

@@ -390,8 +390,19 @@ def _update_channel_metrics(channel_prefix: str, metrics: Dict[str, Any]) -> Non
         dpg.set_value(mag_tag, f"{metrics.get('peak_mag', 0.0):.2f}")
 
 
+def refresh_detection_header() -> None:
+    """Update Targets card subtitle to reflect active min/max beat freq and threshold."""
+    if not dpg.does_item_exist("metrics_header_subtitle"):
+        return
+    min_khz = float(settings.get("detection.min_freq_khz"))
+    max_khz = float(settings.get("detection.max_freq_khz"))
+    thresh_dbm = float(settings.get("detection.threshold_dbm"))
+    max_label = f"{max_khz / 1000.0:.1f} MHz" if max_khz >= 1000.0 else f"{max_khz:.0f} kHz"
+    dpg.set_value("metrics_header_subtitle", f"{min_khz:.0f} kHz - {max_label}  ·  >= {thresh_dbm:.0f} dBm")
+
+
 def _update_target_detection(channel_prefix: str, metrics: Dict[str, Any]) -> None:
-    """Update target detection display (30 kHz - 5 MHz FMCW beat, max 15 km).
+    """Update target detection display using active frequency & power thresholds.
     
     Args:
         channel_prefix: Channel identifier (e.g., 'ch1', 'ch2')
@@ -401,20 +412,30 @@ def _update_target_detection(channel_prefix: str, metrics: Dict[str, Any]) -> No
     range_tag = f"{channel_prefix}_target_range"
     mag_tag = f"{channel_prefix}_target_mag"
     
-    target_freq = metrics.get('target_freq', 0.0)
-    target_mag = metrics.get('target_mag', 0.0)
+    target_freq = float(metrics.get('target_freq', 0.0))
+    target_mag = float(metrics.get('target_mag', -999.0))
+    min_freq_khz = float(settings.get("detection.min_freq_khz"))
+    max_freq_khz = float(settings.get("detection.max_freq_khz"))
+    threshold_dbm = float(settings.get("detection.threshold_dbm"))
     
-    has_target = target_freq >= 30.0
+    has_target = (min_freq_khz <= target_freq <= max_freq_khz) and (target_mag >= threshold_dbm)
     dist_km = (target_freq * FMCW_RANGE_FACTOR_M_PER_KHZ) / 1000.0
 
     if dpg.does_item_exist(freq_tag):
         dpg.set_value(freq_tag, f"{target_freq:.1f}" if has_target else "—")
     if dpg.does_item_exist(range_tag):
-        dpg.set_value(range_tag, f"{dist_km:.2f}" if has_target else "—")
+        dpg.set_value(range_tag, f"{dist_km:.3f}" if (has_target and dist_km < 1.0) else (f"{dist_km:.2f}" if has_target else "—"))
     if dpg.does_item_exist(mag_tag):
         dpg.set_value(mag_tag, f"{target_mag:.2f}" if has_target else "—")
     if channel_prefix == "ch1" and dpg.does_item_exist("metric_range_big"):
-        dpg.set_value("metric_range_big", f"{dist_km:.2f}" if has_target else "—")
+        if has_target and dist_km < 1.0:
+            dpg.set_value("metric_range_big", f"{dist_km * 1000.0:.1f}")
+            if dpg.does_item_exist("metric_range_unit"):
+                dpg.set_value("metric_range_unit", "m  ·  CH0 target range")
+        else:
+            dpg.set_value("metric_range_big", f"{dist_km:.2f}" if has_target else "—")
+            if dpg.does_item_exist("metric_range_unit"):
+                dpg.set_value("metric_range_unit", "km  ·  CH0 target range")
 
 
 # Workspace layout: column -> [(panel window tag, share of flexible height, fixed px or 0)]

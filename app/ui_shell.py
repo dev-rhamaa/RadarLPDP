@@ -28,7 +28,7 @@ from config import (
     RADAR_SWEEP_ANGLE_MIN,
     THEME_COLORS,
 )
-from widgets import PPI
+from widgets import FFT, PPI
 
 C = THEME_COLORS
 
@@ -44,12 +44,22 @@ PPI_TOGGLES = [
     ("ppi.ring_labels", "Range & angle labels"),
     ("ppi.spokes", "Azimuth spokes"),
 ]
+RANGE_OPTIONS = [
+    ("50 m  (Indoor)", 0.05),
+    ("100 m  (Indoor)", 0.1),
+    ("500 m", 0.5),
+    ("3 km", 3.0),
+    ("15 km  (Max)", 15.0),
+]
+THRESHOLD_PRESETS = [-105.0, -100.0, -95.0, -90.0, -85.0, -80.0, -70.0, -60.0]
 SPAN_OPTIONS = [
     ("10 MHz (Nyquist)", 10000.0),
     ("5 MHz  ·  15 km", 5000.0),
     ("2 MHz  ·  6 km", 2000.0),
     ("1 MHz  ·  3 km", 1000.0),
     ("500 kHz  ·  1.5 km", 500.0),
+    ("100 kHz  ·  300 m", 100.0),
+    ("50 kHz  ·  150 m", 50.0),
 ]
 PRESET_ANGLES = [30.0, 60.0, 90.0, 120.0, 150.0]
 SETTINGS_PAGES = ["View", "Radar / PPI", "Spectrum", "Oscilloscope"]
@@ -77,6 +87,16 @@ def apply_setting(key: str) -> None:
         PPI.set_spokes_visible(bool(value))
     elif key == "ppi.history":
         callbacks.set_target_history_size(int(value))
+    elif key == "ppi.max_range_km":
+        PPI.set_max_range(float(value))
+        PPI.add_target_to_plot(list(callbacks.target_history))
+        _sync_range_checks(float(value))
+    elif key == "detection.threshold_dbm":
+        FFT.set_threshold_line(float(value))
+        callbacks.refresh_detection_header()
+        _sync_threshold_controls(float(value))
+    elif key in ("detection.min_freq_khz", "detection.max_freq_khz"):
+        callbacks.refresh_detection_header()
     elif key in ("fft.span_khz", "fft.y_min", "fft.y_max"):
         callbacks.reset_fft_view()
         _sync_span_checks(float(settings.get("fft.span_khz")))
@@ -199,6 +219,61 @@ def _sync_span_checks(span_khz: Optional[float]) -> None:
             dpg.set_value(f"menu_span_{idx}", span_khz is not None and abs(value - span_khz) < 1e-6)
 
 
+def _sync_range_checks(range_km: float) -> None:
+    for idx, (_, value) in enumerate(RANGE_OPTIONS):
+        if dpg.does_item_exist(f"menu_range_{idx}"):
+            dpg.set_value(f"menu_range_{idx}", abs(value - range_km) < 1e-6)
+
+
+def _sync_threshold_controls(threshold_dbm: float) -> None:
+    if dpg.does_item_exist("menu_threshold_slider"):
+        dpg.set_value("menu_threshold_slider", float(threshold_dbm))
+    for idx, val in enumerate(THRESHOLD_PRESETS):
+        if dpg.does_item_exist(f"menu_thresh_{idx}"):
+            dpg.set_value(f"menu_thresh_{idx}", abs(val - threshold_dbm) < 0.05)
+
+
+def _set_range(range_km: float) -> None:
+    settings.set("ppi.max_range_km", float(range_km))
+    apply_setting("ppi.max_range_km")
+    settings.save()
+
+
+def _set_threshold(threshold_dbm: float) -> None:
+    settings.set("detection.threshold_dbm", float(threshold_dbm))
+    apply_setting("detection.threshold_dbm")
+    settings.save()
+
+
+def _apply_radar_preset(preset: str) -> None:
+    if preset == "indoor":
+        values = {
+            "ppi.max_range_km": 0.05,
+            "detection.min_freq_khz": 2.0,
+            "detection.max_freq_khz": 100.0,
+            "detection.threshold_dbm": -95.0,
+            "fft.smoothing": False,
+            "fft.span_khz": 50.0,
+        }
+        toast = "Indoor preset: 50 m · min 2 kHz · -95 dBm"
+    else:
+        values = {
+            "ppi.max_range_km": 15.0,
+            "detection.min_freq_khz": 30.0,
+            "detection.max_freq_khz": 5000.0,
+            "detection.threshold_dbm": -80.0,
+            "fft.smoothing": True,
+            "fft.span_khz": 10000.0,
+        }
+        toast = "Outdoor standard: 15 km · min 30 kHz · -80 dBm"
+    for k, v in values.items():
+        settings.set(k, v)
+        apply_setting(k)
+    callbacks.clear_targets()
+    settings.save()
+    show_toast(toast, seconds=3.5)
+
+
 def _set_span(span_khz: float) -> None:
     callbacks.set_fft_span(span_khz)
     _sync_span_checks(span_khz)
@@ -250,6 +325,26 @@ def build_menu_bar() -> None:
                 for deg in PRESET_ANGLES:
                     dpg.add_menu_item(label=f"{deg:.0f}°", callback=lambda s, a, u: set_target(u), user_data=deg)
             dpg.add_separator()
+            _section("Detection")
+            with dpg.menu(label="Range scale"):
+                for idx, (label, value) in enumerate(RANGE_OPTIONS):
+                    dpg.add_menu_item(label=label, check=True, tag=f"menu_range_{idx}",
+                                      callback=lambda s, a, u: _set_range(u), user_data=value)
+            with dpg.menu(label="Threshold (dBm)"):
+                dpg.add_slider_float(min_value=-120.0, max_value=0.0,
+                                     default_value=float(settings.get("detection.threshold_dbm")),
+                                     format="%.0f dBm", width=200, tag="menu_threshold_slider",
+                                     callback=lambda s, a: _set_threshold(a))
+                dpg.add_separator()
+                for idx, dbm in enumerate(THRESHOLD_PRESETS):
+                    dpg.add_menu_item(label=f"{dbm:.0f} dBm", check=True, tag=f"menu_thresh_{idx}",
+                                      callback=lambda s, a, u: _set_threshold(u), user_data=dbm)
+            with dpg.menu(label="Quick preset"):
+                dpg.add_menu_item(label="Indoor test (50 m · min 2 kHz · -95 dBm)",
+                                  callback=lambda: _apply_radar_preset("indoor"))
+                dpg.add_menu_item(label="Outdoor standard (15 km · min 30 kHz · -80 dBm)",
+                                  callback=lambda: _apply_radar_preset("outdoor"))
+            dpg.add_separator()
             _section("Display")
             for key, label in PPI_TOGGLES:
                 _menu_check(label, key)
@@ -267,6 +362,7 @@ def build_menu_bar() -> None:
             dpg.add_menu_item(label="Fit dBm to signal", callback=callbacks.fit_fft_y)
             dpg.add_menu_item(label="Reset view", callback=lambda: apply_setting("fft.span_khz"))
             dpg.add_separator()
+            _menu_check("FFT smoothing (Savitzky-Golay)", "fft.smoothing")
             _menu_check("Lock dBm axis", "fft.y_lock")
 
         with dpg.menu(label="Scope"):
@@ -383,8 +479,15 @@ def _span_label(value: float) -> str:
     return SPAN_OPTIONS[0][0]
 
 
+def _range_label(value: float) -> str:
+    for label, v in RANGE_OPTIONS:
+        if abs(v - value) < 1e-6:
+            return label
+    return RANGE_OPTIONS[-1][0]
+
+
 def _build_settings_dialog() -> None:
-    with dpg.window(label="Settings", tag="settings_modal", modal=True, show=False, width=680, height=480,
+    with dpg.window(label="Settings", tag="settings_modal", modal=True, show=False, width=680, height=540,
                     no_resize=True, no_collapse=True, no_saved_settings=True, no_scrollbar=True,
                     on_close=_cancel_settings):
         with dpg.group(horizontal=True):
@@ -402,9 +505,29 @@ def _build_settings_dialog() -> None:
                         _checkbox(key, label)
 
                 with dpg.group(tag="settings_page_Radar / PPI", show=False):
-                    _page_title("Radar / PPI", "How the plan position indicator is drawn.")
+                    _page_title("Radar / PPI", "Display scale and target detection thresholds.")
                     for key, label in PPI_TOGGLES:
                         _checkbox(key, label)
+                    _row_label("PPI range scale", "Use 50 m or 100 m for indoor close-range testing.")
+                    dpg.add_combo([lbl for lbl, _ in RANGE_OPTIONS], tag=_sw("ppi.max_range_km"), width=280,
+                                  default_value=_range_label(float(settings.get("ppi.max_range_km"))),
+                                  callback=_on_setting_changed,
+                                  user_data=("ppi.max_range_km", lambda lbl: dict(RANGE_OPTIONS)[lbl]))
+                    _row_label("Detection threshold (dBm)", "Minimum FFT peak power plotted as a target on PPI.")
+                    dpg.add_slider_float(tag=_sw("detection.threshold_dbm"), min_value=-120.0, max_value=0.0,
+                                         width=280, default_value=float(settings.get("detection.threshold_dbm")),
+                                         format="%.0f dBm",
+                                         callback=_on_setting_changed, user_data=("detection.threshold_dbm", float))
+                    _row_label("Minimum beat frequency (kHz)", "1 kHz = 3 m (e.g. 2 kHz = 6 m indoor, 30 kHz = 90 m outdoor).")
+                    dpg.add_slider_float(tag=_sw("detection.min_freq_khz"), min_value=1.0, max_value=500.0,
+                                         width=280, default_value=float(settings.get("detection.min_freq_khz")),
+                                         format="%.0f kHz",
+                                         callback=_on_setting_changed, user_data=("detection.min_freq_khz", float))
+                    _row_label("Maximum beat frequency (kHz)", "Upper passband limit for target peaks (5000 kHz = 15 km).")
+                    dpg.add_slider_float(tag=_sw("detection.max_freq_khz"), min_value=50.0, max_value=5000.0,
+                                         width=280, default_value=float(settings.get("detection.max_freq_khz")),
+                                         format="%.0f kHz",
+                                         callback=_on_setting_changed, user_data=("detection.max_freq_khz", float))
                     _row_label("Target trail length", "How many recent detections stay on the PPI.")
                     dpg.add_slider_int(tag=_sw("ppi.history"), min_value=5, max_value=300, width=280,
                                        default_value=int(settings.get("ppi.history")), format="%d targets",
@@ -424,6 +547,7 @@ def _build_settings_dialog() -> None:
                                                        float(settings.get("fft.y_max")), 0.0, 0.0],
                                         callback=_on_fft_range_changed)
                     dpg.add_spacer(height=4)
+                    _checkbox("fft.smoothing", "Enable FFT smoothing (turn off for sharp close-range peaks)")
                     _checkbox("fft.y_lock", "Lock dBm axis (mouse wheel zooms frequency only)")
 
                 with dpg.group(tag="settings_page_Oscilloscope", show=False):
@@ -482,7 +606,12 @@ def _refresh_settings_widgets() -> None:
         if not dpg.does_item_exist(tag):
             continue
         value = settings.get(key)
-        dpg.set_value(tag, _span_label(float(value)) if key == "fft.span_khz" else value)
+        if key == "fft.span_khz":
+            dpg.set_value(tag, _span_label(float(value)))
+        elif key == "ppi.max_range_km":
+            dpg.set_value(tag, _range_label(float(value)))
+        else:
+            dpg.set_value(tag, value)
     dpg.set_value("set_fft_range", [float(settings.get("fft.y_min")), float(settings.get("fft.y_max")), 0.0, 0.0])
 
 
@@ -495,7 +624,7 @@ def open_settings(*_args) -> None:
     _settings_snapshot = settings.snapshot()
     _refresh_settings_widgets()
     _show_settings_page(SETTINGS_PAGES[0])
-    w, h = 680, 480
+    w, h = 680, 540
     dpg.set_item_pos("settings_modal", [max((dpg.get_viewport_client_width() - w) // 2, 0),
                                         max((dpg.get_viewport_client_height() - h) // 2, 0)])
     dpg.configure_item("settings_modal", show=True)

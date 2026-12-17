@@ -437,7 +437,11 @@ def find_filtered_extrema(
 def process_raw_channels(
     ch1_data: NDArray[np.float32],
     ch2_data: NDArray[np.float32],
-    sample_rate: int
+    sample_rate: int,
+    *,
+    smooth: Optional[bool] = None,
+    freq_min_khz: Optional[float] = None,
+    freq_max_khz: Optional[float] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
     """Process in-memory channel arrays, compute FFT, and return results.
     
@@ -445,12 +449,19 @@ def process_raw_channels(
         ch1_data: Channel 1 signal array (CH0 or CH1)
         ch2_data: Channel 2 signal array (CH2 or CH3)
         sample_rate: Sample rate in Hz
+        smooth: Optional override for FFT smoothing enabled flag
+        freq_min_khz: Optional override for minimum target beat frequency (kHz)
+        freq_max_khz: Optional override for maximum target beat frequency (kHz)
         
     Returns:
         Tuple of (fft_result, metrics)
     """
     if ch1_data is None or len(ch1_data) == 0:
         return None, None
+
+    use_smooth = FFT_SMOOTHING_ENABLED if smooth is None else bool(smooth)
+    min_khz = TARGET_FREQ_THRESHOLD_KHZ if freq_min_khz is None else float(freq_min_khz)
+    max_khz = TARGET_FREQ_MAX_KHZ if freq_max_khz is None else float(freq_max_khz)
 
     # Remove DC offset to obtain clean AC RF signals
     ch1_ac = ch1_data - np.mean(ch1_data)
@@ -461,12 +472,12 @@ def process_raw_channels(
     # Compute FFT with smoothing configuration
     freqs_ch1, mag_ch1 = compute_fft(
         ch1_ac, sample_rate,
-        smooth=FFT_SMOOTHING_ENABLED,
+        smooth=use_smooth,
         smooth_window=FFT_SMOOTHING_WINDOW
     )
     freqs_ch2, mag_ch2 = compute_fft(
         ch2_ac, sample_rate,
-        smooth=FFT_SMOOTHING_ENABLED,
+        smooth=use_smooth,
         smooth_window=FFT_SMOOTHING_WINDOW
     )
 
@@ -478,17 +489,17 @@ def process_raw_channels(
     peak_freq_ch1, peak_mag_ch1 = find_peak_metrics(freqs_ch1, mag_ch1)
     peak_freq_ch2, peak_mag_ch2 = find_peak_metrics(freqs_ch2, mag_ch2)
 
-    # Extract target peaks (30 kHz - 5000 kHz by FMCW radar specification)
+    # Extract target peaks within configured FMCW beat band
     ch1_target_peaks, target_freq_ch1, target_mag_ch1 = find_target_extrema(
         freqs_ch1, mag_ch1,
-        freq_min_khz=TARGET_FREQ_THRESHOLD_KHZ,
-        freq_max_khz=TARGET_FREQ_MAX_KHZ,
+        freq_min_khz=min_khz,
+        freq_max_khz=max_khz,
         n_extrema=5
     )
     ch2_target_peaks, target_freq_ch2, target_mag_ch2 = find_target_extrema(
         freqs_ch2, mag_ch2,
-        freq_min_khz=TARGET_FREQ_THRESHOLD_KHZ,
-        freq_max_khz=TARGET_FREQ_MAX_KHZ,
+        freq_min_khz=min_khz,
+        freq_max_khz=max_khz,
         n_extrema=5
     )
 
@@ -506,10 +517,15 @@ def process_raw_channels(
         distance_bins=1
     )
     
-    # Extract filtered peaks (index 30 up to Nyquist index 10,000 @ 20 MS/s)
+    # Extract filtered peaks (from min_khz bin up to Nyquist index 10,000 @ 20 MS/s)
+    idx_thresh = (
+        FILTERED_EXTREMA_INDEX_THRESHOLD
+        if freq_min_khz is None
+        else max(1, int(round(min_khz)))
+    )
     ch1_filtered_peaks, _ = find_filtered_extrema(
         freqs_ch1, mag_ch1,
-        index_threshold=FILTERED_EXTREMA_INDEX_THRESHOLD,
+        index_threshold=idx_thresh,
         index_max=10_000,
         n_extrema=5,
         prominence_db=3.0,
@@ -517,7 +533,7 @@ def process_raw_channels(
     )
     ch2_filtered_peaks, _ = find_filtered_extrema(
         freqs_ch2, mag_ch2,
-        index_threshold=FILTERED_EXTREMA_INDEX_THRESHOLD,
+        index_threshold=idx_thresh,
         index_max=10_000,
         n_extrema=5,
         prominence_db=3.0,
@@ -666,6 +682,7 @@ def fft_data_worker(
         raw_data_queue: Optional in-memory raw acquisition queue
     """
     sr: int = SAMPLE_RATE
+    from app import settings
 
     while not stop_event.is_set():
         try:
@@ -677,7 +694,20 @@ def fft_data_worker(
                     ch2_data = event["ch2"]
                     evt_sr = event.get("sample_rate", sr)
 
-                    fft_result, metrics = process_raw_channels(ch1_data, ch2_data, evt_sr)
+                    threshold_dbm = float(settings.get("detection.threshold_dbm"))
+                    min_freq_khz = float(settings.get("detection.min_freq_khz"))
+                    max_freq_khz = float(settings.get("detection.max_freq_khz"))
+                    max_range_km = float(settings.get("ppi.max_range_km"))
+                    smooth_enabled = bool(settings.get("fft.smoothing"))
+
+                    fft_result, metrics = process_raw_channels(
+                        ch1_data,
+                        ch2_data,
+                        evt_sr,
+                        smooth=smooth_enabled,
+                        freq_min_khz=min_freq_khz,
+                        freq_max_khz=max_freq_khz,
+                    )
                     if fft_result:
                         if fft_queue.full():
                             try:
@@ -685,7 +715,13 @@ def fft_data_worker(
                             except queue.Empty:
                                 pass
                         fft_queue.put_nowait(fft_result)
-                        distance = calculate_target_distance(metrics)
+                        distance = calculate_target_distance(
+                            metrics,
+                            mag_threshold_db=threshold_dbm,
+                            freq_min_khz=min_freq_khz,
+                            freq_max_khz=max_freq_khz,
+                            max_range=max_range_km,
+                        )
                         if distance:
                             if ppi_queue.full():
                                 try:

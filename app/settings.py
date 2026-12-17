@@ -10,7 +10,14 @@ import os
 from copy import deepcopy
 from typing import Any, Dict
 
-from config import PROJECT_ROOT
+from config import (
+    FFT_SMOOTHING_ENABLED,
+    PROJECT_ROOT,
+    RADAR_MAX_RANGE,
+    TARGET_FREQ_MAX_KHZ,
+    TARGET_FREQ_THRESHOLD_KHZ,
+    TARGET_MAG_THRESHOLD_DBM,
+)
 
 SETTINGS_FILE = str(PROJECT_ROOT / "settings.json")
 
@@ -26,11 +33,17 @@ DEFAULTS: Dict[str, Any] = {
     "ppi.ring_labels": True,
     "ppi.spokes": True,
     "ppi.history": 50,
+    "ppi.max_range_km": float(RADAR_MAX_RANGE),
+    # Target detection
+    "detection.threshold_dbm": float(TARGET_MAG_THRESHOLD_DBM),
+    "detection.min_freq_khz": float(TARGET_FREQ_THRESHOLD_KHZ),
+    "detection.max_freq_khz": float(TARGET_FREQ_MAX_KHZ),
     # Spectrum defaults
     "fft.span_khz": 10000.0,
     "fft.y_lock": True,
     "fft.y_min": -110.0,
     "fft.y_max": 10.0,
+    "fft.smoothing": bool(FFT_SMOOTHING_ENABLED),
     # Oscilloscope defaults (labels from app.callbacks TIME_DIV_OPTIONS / V_DIV_OPTIONS)
     "scope.time_div": "100 us/div (1 ms)",
     "scope.v_div": "250 mV/div (+/-1.0V)",
