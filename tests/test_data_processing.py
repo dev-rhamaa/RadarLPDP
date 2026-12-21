@@ -209,3 +209,32 @@ class TestDataProcessing:
         res, metrics = process_raw_channels(None, None, sample_rate)
         assert res is None
         assert metrics is None
+
+
+@pytest.mark.unit
+@pytest.mark.signal
+class TestBandpassAndRange:
+    """Band-pass filter limit (7 MHz = 21 km) and out-of-range handling."""
+
+    @staticmethod
+    def _metrics(freq_khz, mag_db, channel="ch2"):
+        return {channel: {"filtered_peaks": [{"freq_khz": freq_khz, "mag_db": mag_db}]}}
+
+    def test_gbla_field_test_peak(self):
+        """588 kHz @ -74.94 dBm (CH2, ITB Innovation Center -> GBLA) = 1.764 km."""
+        dist = calculate_target_distance(self._metrics(588.0, -74.94), mag_threshold_db=-80.0)
+        assert dist == pytest.approx(1.764)
+
+    def test_peak_inside_bandpass(self):
+        """6500 kHz is inside the 7 MHz passband -> 19.5 km."""
+        dist = calculate_target_distance(self._metrics(6500.0, -60.0), mag_threshold_db=-80.0)
+        assert dist == pytest.approx(19.5)
+
+    def test_peak_above_bandpass_ignored(self):
+        """7500 kHz is above the BPF upper limit and must be ignored."""
+        assert calculate_target_distance(self._metrics(7500.0, -60.0), mag_threshold_db=-80.0) is None
+
+    def test_out_of_range_not_clamped(self):
+        """6000 kHz = 18 km beyond a 15 km display range returns None, not 15 km."""
+        dist = calculate_target_distance(self._metrics(6000.0, -60.0), mag_threshold_db=-80.0, max_range=15.0)
+        assert dist is None

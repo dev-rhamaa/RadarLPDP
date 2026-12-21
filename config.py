@@ -96,8 +96,13 @@ TARGET_HISTORY_MAX_SIZE: int = 50
 TARGET_FREQ_THRESHOLD_KHZ: float = 30.0
 """Minimum frequency threshold for target detection in kHz (30 kHz = 90 m)."""
 
-TARGET_FREQ_MAX_KHZ: float = 5000.0
-"""Maximum frequency threshold for target detection in kHz (5000 kHz = 5 MHz = 15 km)."""
+BANDPASS_MAX_KHZ: float = 7000.0
+"""Upper cutoff of the receiver band-pass filter in kHz (7000 kHz x 3 m = 21 km).
+
+Peaks above this frequency are outside the BPF passband and are not read as targets."""
+
+TARGET_FREQ_MAX_KHZ: float = BANDPASS_MAX_KHZ
+"""Maximum frequency threshold for target detection in kHz (= BPF upper limit, 7000 kHz = 21 km)."""
 
 TARGET_MAG_THRESHOLD_DBM: float = -80.0
 """Magnitude threshold for target detection in dBm."""
@@ -171,8 +176,8 @@ Colors are in RGBA format (Red, Green, Blue, Alpha).
 
 # --- Radar Configuration ---
 
-RADAR_MAX_RANGE: float = 15.0
-"""Maximum radar range in kilometers (15 km)."""
+RADAR_MAX_RANGE: float = TARGET_FREQ_MAX_KHZ * FMCW_RANGE_FACTOR_M_PER_KHZ / 1000.0
+"""Maximum radar range in kilometers, derived from the BPF limit (7000 kHz x 3 m = 21 km)."""
 
 RADAR_SWEEP_ANGLE_MIN: float = 30.0
 """Minimum sweep angle in degrees (30.0 deg sector limit)."""

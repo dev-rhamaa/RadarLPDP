@@ -27,6 +27,7 @@ from config import (
     FFT_MAGNITUDE_FLOOR_DBM,
     TARGET_FREQ_THRESHOLD_KHZ,
     TARGET_FREQ_MAX_KHZ,
+    FMCW_RANGE_FACTOR_M_PER_KHZ,
     TARGET_MAG_THRESHOLD_DBM,
     FILTERED_EXTREMA_INDEX_THRESHOLD,
 )
@@ -587,15 +588,17 @@ def calculate_target_distance(
     Berdasarkan persamaan FMCW Radar:
         R (m) = f_b (kHz) * 3.0 m
         R (km) = (f_b * 3.0) / 1000.0
-    Sesuai spesifikasi teknis: rentang beat Rx 30 kHz (90 m) s.d. 5000 kHz (15 km).
+    Rentang beat Rx 30 kHz (90 m) s.d. 7000 kHz (21 km, batas atas band-pass filter).
+    Target di luar ``max_range`` diabaikan (None), tidak di-clamp ke tepi layar.
 
     Args:
         metrics: Dictionary containing channel metrics from :func:`process_raw_channels`.
         mag_threshold_db: Minimum magnitude (dBm) required for a valid target peak.
         freq_min_khz: Minimum beat frequency in kHz (default: 30.0 kHz = 90 m).
-        freq_max_khz: Maximum beat frequency in kHz (default: 5000.0 kHz = 15 km).
+        freq_max_khz: Maximum beat frequency in kHz (default: 7000.0 kHz = 21 km, BPF limit).
         channel_mode: One of "auto", "ch1", or "ch2".
-        max_range: Maximum radar range in kilometers (default: 15.0 km).
+        max_range: Maximum radar range in kilometers (default: 21.0 km). Targets beyond
+            this range return None instead of being clamped.
 
     Returns:
         Estimated distance in kilometers, or None if no qualifying target peak is found.
@@ -637,12 +640,12 @@ def calculate_target_distance(
         return None
 
     _, best_freq = best_candidate
-    distance_km = (best_freq * 3.0) / 1000.0
+    distance_km = (best_freq * FMCW_RANGE_FACTOR_M_PER_KHZ) / 1000.0
 
-    if distance_km <= 0:
+    if distance_km <= 0 or distance_km > max_range:
         return None
 
-    return float(min(distance_km, max_range))
+    return float(distance_km)
 
 
 

@@ -49,11 +49,13 @@ RANGE_OPTIONS = [
     ("100 m  (Indoor)", 0.1),
     ("500 m", 0.5),
     ("3 km", 3.0),
-    ("15 km  (Max)", 15.0),
+    ("15 km", 15.0),
+    ("21 km  (Max, BPF 7 MHz)", 21.0),
 ]
 THRESHOLD_PRESETS = [-105.0, -100.0, -95.0, -90.0, -85.0, -80.0, -70.0, -60.0]
 SPAN_OPTIONS = [
     ("10 MHz (Nyquist)", 10000.0),
+    ("7 MHz  ·  21 km (BPF)", 7000.0),
     ("5 MHz  ·  15 km", 5000.0),
     ("2 MHz  ·  6 km", 2000.0),
     ("1 MHz  ·  3 km", 1000.0),
@@ -258,14 +260,14 @@ def _apply_radar_preset(preset: str) -> None:
         toast = "Indoor preset: 50 m · min 2 kHz · -95 dBm"
     else:
         values = {
-            "ppi.max_range_km": 15.0,
+            "ppi.max_range_km": 21.0,
             "detection.min_freq_khz": 30.0,
-            "detection.max_freq_khz": 5000.0,
+            "detection.max_freq_khz": 7000.0,
             "detection.threshold_dbm": -80.0,
             "fft.smoothing": True,
             "fft.span_khz": 10000.0,
         }
-        toast = "Outdoor standard: 15 km · min 30 kHz · -80 dBm"
+        toast = "Outdoor standard: 21 km · 30 kHz-7 MHz · -80 dBm"
     for k, v in values.items():
         settings.set(k, v)
         apply_setting(k)
@@ -342,7 +344,7 @@ def build_menu_bar() -> None:
             with dpg.menu(label="Quick preset"):
                 dpg.add_menu_item(label="Indoor test (50 m · min 2 kHz · -95 dBm)",
                                   callback=lambda: _apply_radar_preset("indoor"))
-                dpg.add_menu_item(label="Outdoor standard (15 km · min 30 kHz · -80 dBm)",
+                dpg.add_menu_item(label="Outdoor standard (21 km · 30 kHz-7 MHz · -80 dBm)",
                                   callback=lambda: _apply_radar_preset("outdoor"))
             dpg.add_separator()
             _section("Display")
@@ -523,8 +525,8 @@ def _build_settings_dialog() -> None:
                                          width=280, default_value=float(settings.get("detection.min_freq_khz")),
                                          format="%.0f kHz",
                                          callback=_on_setting_changed, user_data=("detection.min_freq_khz", float))
-                    _row_label("Maximum beat frequency (kHz)", "Upper passband limit for target peaks (5000 kHz = 15 km).")
-                    dpg.add_slider_float(tag=_sw("detection.max_freq_khz"), min_value=50.0, max_value=5000.0,
+                    _row_label("Maximum beat frequency (kHz)", "Upper passband limit for target peaks (band-pass filter: 7000 kHz = 21 km).")
+                    dpg.add_slider_float(tag=_sw("detection.max_freq_khz"), min_value=50.0, max_value=7000.0,
                                          width=280, default_value=float(settings.get("detection.max_freq_khz")),
                                          format="%.0f kHz",
                                          callback=_on_setting_changed, user_data=("detection.max_freq_khz", float))
