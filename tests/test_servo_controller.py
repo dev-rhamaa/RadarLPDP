@@ -172,3 +172,55 @@ def test_state_file_has_no_absolute_counts(monkeypatch, tmp_path):
     state = sc.get_servo_state()
     assert "target_counts" not in state and "active_target" not in state
     assert state["target_deg"] == 90.0 and state["running"] is False
+
+
+# ------------------------------------------------------------------ centering from main app
+
+def test_apply_jog_moves_center_and_respects_limit():
+    cpd = sc.COUNTS_PER_DEG
+    # kanan = counts negatif, kiri = counts positif
+    assert sc.apply_jog(1_000, 1_000, +1.0) == round(1_000 - cpd)
+    assert sc.apply_jog(1_000, 1_000, -0.5) == round(1_000 + 0.5 * cpd)
+    # batas total +-MAX_JOG_DEG dari titik tengah awal
+    limit = round(sc.MAX_JOG_DEG * cpd)
+    assert sc.apply_jog(0, 0, +500.0) == -limit
+    assert sc.apply_jog(0, 0, -500.0) == limit
+
+
+def test_jog_rejected_while_running(monkeypatch, tmp_path):
+    monkeypatch.setattr(sc, "STATE_FILE", str(tmp_path / "servo_state.json"))
+    sc._drain_jog_queue()
+    sc.set_servo_running(True)
+    assert sc.jog_antenna(1.0) is False
+    assert sc._drain_jog_queue() == 0.0
+
+
+def test_jog_while_stopped_shifts_center_without_moving_ppi(monkeypatch, tmp_path):
+    """Geser saat STOP: motor bergerak, titik tengah ikut, PPI tetap 90 deg; sapuan memakai tengah baru."""
+    start = 5_000
+    cpd = sc.COUNTS_PER_DEG
+    sc._drain_jog_queue()
+
+    jog_done = {}
+
+    def jog_right_5():
+        jog_done["ok"] = sc.jog_antenna(+5.0)
+
+    def check_and_start():
+        sc.set_servo_running(True)
+
+    driver, angles = _run_worker(
+        monkeypatch, tmp_path, start, seconds=2.5,
+        state_updates=[(0.3, jog_right_5), (0.7, check_and_start)],
+    )
+    new_center = round(start - 5.0 * cpd)
+    assert jog_done["ok"] is True
+    assert new_center in driver.sent_targets
+    # sapuan memakai titik tengah baru
+    assert round(new_center - 60 * cpd) in driver.sent_targets
+    assert round(new_center + 60 * cpd) in driver.sent_targets
+    # selama STOP (sebelum Start) PPI dikunci di 90 deg, walau motor bergerak 5 deg
+    first_moving = next(i for i, a in enumerate(angles) if abs(a - 90.0) > 1e-9)
+    assert all(a == 90.0 for a in angles[:first_moving])
+    assert first_moving > 3
+    assert sc.get_centering_status()["offset_deg"] == pytest.approx(5.0, abs=1e-3)

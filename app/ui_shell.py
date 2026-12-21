@@ -4,6 +4,7 @@ Rule of the UI: panels are display-only. Every control lives here:
   * quick actions & toggles  -> menu bar (File / View / Radar / Spectrum / Scope / Help)
   * detailed, persistent options -> Settings dialog (File > Settings..., Ctrl+,)
   * motor Start/Stop          -> always-visible button at the right of the menu bar (Space)
+  * antenna centering         -> Radar > Antenna centering... (Ctrl+K), jog while motor is stopped
 
 Menu toggles are saved immediately. The Settings dialog previews changes live;
 Save writes settings.json, Cancel restores what was there when it opened.
@@ -17,8 +18,12 @@ import dearpygui.dearpygui as dpg
 from app import callbacks, settings
 from app.fonts import FONT_BOLD, FONT_MONO, bind_last_item_font
 from app.servo_controller import (
+    JOG_STEP_OPTIONS_DEG,
+    MAX_JOG_DEG,
+    get_centering_status,
     get_servo_state,
     is_servo_running,
+    jog_antenna,
     set_servo_mode,
     set_servo_running,
     set_servo_target_degrees,
@@ -326,6 +331,7 @@ def build_menu_bar() -> None:
                 dpg.add_separator()
                 for deg in PRESET_ANGLES:
                     dpg.add_menu_item(label=f"{deg:.0f}°", callback=lambda s, a, u: set_target(u), user_data=deg)
+            dpg.add_menu_item(label="Antenna centering...", shortcut="Ctrl+K", callback=open_centering)
             dpg.add_separator()
             _section("Detection")
             with dpg.menu(label="Range scale"):
@@ -447,6 +453,7 @@ def tick() -> None:
     if now - _last_status_poll > 0.5:
         _last_status_poll = now
         refresh_motor_status()
+    _refresh_centering()
 
 
 # --------------------------------------------------------------------------- settings dialog
@@ -658,11 +665,91 @@ def _reset_settings_defaults(*_args) -> None:
     _refresh_settings_widgets()
 
 
+# --------------------------------------------------------------------------- antenna centering
+
+def _centering_step_deg() -> float:
+    if dpg.does_item_exist("centering_step"):
+        return float(dpg.get_value("centering_step"))
+    return 1.0
+
+
+def _jog(direction: int) -> None:
+    """direction -1 = KIRI (sudut mengecil), +1 = KANAN."""
+    if jog_antenna(direction * _centering_step_deg()):
+        callbacks.clear_targets()  # arah antena berubah: jejak target lama tidak valid lagi
+
+
+def _build_centering_dialog() -> None:
+    with dpg.window(label="Antenna centering", tag="centering_window", show=False, width=380, height=300,
+                    no_collapse=True, no_saved_settings=True):
+        dpg.add_text("Geser antena sampai menghadap tengah. Posisi baru langsung jadi 90°; "
+                     "sudut PPI tidak berubah dan hanya bergerak saat motor di-Start.",
+                     wrap=350, color=C["text_muted"])
+        dpg.add_spacer(height=4)
+        dpg.add_text("", tag="centering_conn")
+        dpg.add_text("", tag="centering_offset")
+        bind_last_item_font(FONT_MONO)
+        dpg.add_spacer(height=4)
+        dpg.add_text("Langkah per klik:")
+        dpg.add_radio_button([f"{d:g}" for d in JOG_STEP_OPTIONS_DEG], tag="centering_step",
+                             default_value="1", horizontal=True)
+        dpg.add_spacer(height=4)
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="<<  KIRI", tag="centering_left", width=170, height=56,
+                           callback=lambda: _jog(-1))
+            dpg.add_button(label="KANAN  >>", tag="centering_right", width=170, height=56,
+                           callback=lambda: _jog(+1))
+        dpg.add_text("Panah kiri / kanan juga bisa dipakai saat jendela ini terbuka.",
+                     color=C["text_faint"], wrap=350)
+        dpg.add_text("", tag="centering_msg", color=C["accent_violet"], wrap=350)
+
+
+def open_centering(*_args) -> None:
+    if not dpg.does_item_exist("centering_window"):
+        _build_centering_dialog()
+    if not dpg.is_item_shown("centering_window"):
+        dpg.set_item_pos("centering_window", [max(dpg.get_viewport_client_width() - 400, 0), 40])
+    dpg.configure_item("centering_window", show=True)
+    dpg.focus_item("centering_window")
+
+
+def _centering_open() -> bool:
+    return dpg.does_item_exist("centering_window") and dpg.is_item_shown("centering_window")
+
+
+def _refresh_centering() -> None:
+    if not _centering_open():
+        return
+    status = get_centering_status()
+    running = is_servo_running()
+    can_jog = status["connected"] and not running
+    if not status["connected"]:
+        conn, color = "Servo tidak terhubung (mode simulasi)", C["text_muted"]
+    elif running:
+        conn, color = "Motor RUNNING: Stop dulu untuk menggeser antena", C["text_muted"]
+    else:
+        conn, color = "Servo terhubung · motor STOP · siap digeser", C["success"]
+    dpg.set_value("centering_conn", conn)
+    dpg.configure_item("centering_conn", color=color)
+    dpg.set_value("centering_offset",
+                  f"Geser dari tengah awal: {status['offset_deg']:+.2f}°  (batas ±{MAX_JOG_DEG:.0f}°)")
+    dpg.set_value("centering_msg", status["msg"])
+    for tag in ("centering_left", "centering_right"):
+        dpg.configure_item(tag, enabled=can_jog)
+
+
+def _on_arrow(direction: int) -> None:
+    if _centering_open() and not _modal_open():
+        _jog(direction)
+
+
 # --------------------------------------------------------------------------- about
 
 SHORTCUTS = [
     ("Space", "Start / stop motor"),
     ("Ctrl + ,", "Open Settings"),
+    ("Ctrl + K", "Antenna centering (motor stopped)"),
+    ("Left / Right", "Jog antenna while centering is open"),
     ("Esc", "Close dialog, or exit the app"),
     ("Mouse wheel", "Zoom spectrum / scope"),
     ("Double-click", "Fit plot to data"),
@@ -716,6 +803,8 @@ def _on_escape(*_args) -> None:
         _cancel_settings()
     elif dpg.does_item_exist("about_modal") and dpg.is_item_shown("about_modal"):
         dpg.configure_item("about_modal", show=False)
+    elif _centering_open():
+        dpg.configure_item("centering_window", show=False)
     else:
         dpg.stop_dearpygui()
 
@@ -730,8 +819,16 @@ def _on_comma(*_args) -> None:
         open_settings()
 
 
+def _on_k(*_args) -> None:
+    if (dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)) and not _modal_open():
+        open_centering()
+
+
 def register_shortcuts() -> None:
     with dpg.handler_registry(tag="shell_shortcuts"):
+        dpg.add_key_press_handler(key=dpg.mvKey_K, callback=_on_k)
+        dpg.add_key_press_handler(key=dpg.mvKey_Left, callback=lambda: _on_arrow(-1))
+        dpg.add_key_press_handler(key=dpg.mvKey_Right, callback=lambda: _on_arrow(+1))
         dpg.add_key_press_handler(key=dpg.mvKey_Escape, callback=_on_escape)
         dpg.add_key_press_handler(key=dpg.mvKey_Spacebar, callback=_on_space)
         dpg.add_key_press_handler(key=dpg.mvKey_Comma, callback=_on_comma)

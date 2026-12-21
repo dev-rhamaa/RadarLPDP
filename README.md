@@ -153,6 +153,18 @@ Skala yang dipakai aplikasi saat ini masih hasil percobaan: `SERVO_COUNTS_PER_DE
 
 **Syarat**: antena harus berada di 90 deg ketika aplikasi dibuka (dan driver dinyalakan). Kalau tidak, seluruh sektor ikut bergeser. Gunakan `centering_tool.py` untuk mengatur posisi antena sebelum menjalankan `main.py`.
 
+### Centering dari main app
+
+Antena juga bisa digeser langsung dari `main.py` tanpa menutup aplikasi: **Radar > Antenna centering...** (`Ctrl+K`).
+
+-   Hanya aktif saat motor **STOP** dan servo terhubung (di mode simulasi tombol non-aktif).
+-   **<< KIRI** / **KANAN >>** (atau panah kiri/kanan selama jendela terbuka) menggeser antena 0,1 / 0,5 / 1 / 5 deg per klik.
+-   Titik tengah ikut digeser bersama motor: posisi baru langsung menjadi 90 deg, dan sapuan 30-150 deg berikutnya memakai titik tengah baru. Total geser dibatasi +-180 deg dari titik tengah awal sesi.
+-   **Sudut PPI tidak ikut bergerak.** Selama motor STOP, PPI selalu menampilkan 90 deg; sudut PPI hanya bergerak setelah **Start**.
+-   Jejak target di PPI dihapus setiap kali antena digeser, karena arah antena berubah.
+
+`centering_tool.py` tetap ada untuk dipakai tanpa `main.py`.
+
 ## Tool Centering Motor (`centering_tool.py`)
 
 Mini app untuk menggeser motor ke kiri/kanan sampai antena tepat di tengah (90 deg).

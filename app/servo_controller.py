@@ -11,6 +11,11 @@ Counts positif = kiri (sudut mengecil), counts negatif = kanan (sudut membesar).
 Saat motor STOP, motor kembali ke titik tengah (90 deg). Karena motor selalu parkir di 90 deg
 saat mati, posisi saat aplikasi dibuka = titik tengah. Pastikan antena di 90 deg sebelum
 menjalankan aplikasi (bisa diatur lewat centering_tool.py).
+
+Centering dari main app: selama motor STOP, :func:`jog_antenna` menggeser antena kiri/kanan.
+Pergeseran itu memindahkan titik tengah (``center_counts``) ikut bersama motor, jadi posisi
+baru langsung menjadi 90 deg dan sudut PPI tidak berubah. Selama STOP, PPI selalu menampilkan
+90 deg; sudut PPI hanya bergerak saat motor di-Start.
 """
 
 import json
@@ -48,6 +53,9 @@ POLL_INTERVAL = SERVO_POLL_INTERVAL      # ~12.5 Hz angle refresh rate
 RESPONSE_TIMEOUT = 1.0                   # Response deadline for query
 
 STATE_FILE = str(PROJECT_ROOT / "servo_state.json")
+
+MAX_JOG_DEG = 180.0                      # batas total geser centering: +-1/2 putaran antena
+JOG_STEP_OPTIONS_DEG = (0.1, 0.5, 1.0, 5.0)
 
 QUERY_POSITION = bytes.fromhex("ED 08 00 00 00 00 00 00")
 DISABLE_PACKET = bytes.fromhex("E0 00 00 00 00 00 00 00")
@@ -132,6 +140,58 @@ def read_position(
         pass
 
     return None
+
+
+# --- Centering (geser antena saat motor STOP) ---
+_jog_queue: "queue.Queue[float]" = queue.Queue()
+_centering_lock = threading.Lock()
+_centering_status: Dict[str, Any] = {
+    "connected": False,   # driver servo terhubung (bukan mode simulasi)
+    "offset_deg": 0.0,    # total geser titik tengah sejak aplikasi dibuka (+ = kanan)
+    "msg": "",
+}
+
+
+def _set_centering_status(**kwargs: Any) -> None:
+    with _centering_lock:
+        _centering_status.update(kwargs)
+
+
+def get_centering_status() -> Dict[str, Any]:
+    """Snapshot status centering untuk UI: connected, offset_deg, msg."""
+    with _centering_lock:
+        return dict(_centering_status)
+
+
+def jog_antenna(delta_deg: float) -> bool:
+    """Minta antena digeser ``delta_deg`` derajat (+ = kanan, - = kiri) sebagai titik tengah baru.
+
+    Hanya berlaku saat motor STOP; saat RUNNING permintaan ditolak (return False).
+    """
+    if is_servo_running():
+        _set_centering_status(msg="Stop motor dulu sebelum menggeser antena.")
+        return False
+    _jog_queue.put(float(delta_deg))
+    return True
+
+
+def _drain_jog_queue() -> float:
+    total = 0.0
+    while True:
+        try:
+            total += _jog_queue.get_nowait()
+        except queue.Empty:
+            return total
+
+
+def apply_jog(center: int, origin: int, delta_deg: float) -> int:
+    """Titik tengah baru setelah geser ``delta_deg`` (+ = kanan = counts negatif).
+
+    Total geser dari ``origin`` (titik tengah awal) dibatasi +-MAX_JOG_DEG.
+    """
+    limit = MAX_JOG_DEG * COUNTS_PER_DEG
+    wanted = center - delta_deg * COUNTS_PER_DEG
+    return int(round(max(origin - limit, min(origin + limit, wanted))))
 
 
 def get_servo_state() -> Dict[str, Any]:
@@ -233,6 +293,7 @@ def run_servo_angle_worker(
     last_sim_time = time.time()
     last_port_retry = 0.0
     center_counts: Optional[int] = None  # titik tengah (90 deg), diambil sekali saat pertama terhubung
+    origin_counts: Optional[int] = None  # titik tengah awal, acuan batas geser centering
 
     # Pastikan state awal selalu pada posisi 90 derajat dalam status STOPPED
     reset_servo_state_on_startup()
@@ -262,8 +323,11 @@ def run_servo_angle_worker(
                 # Tidak diambil ulang saat reconnect supaya tidak bergeser ke tengah sapuan.
                 if center_counts is None:
                     center_counts = current_position
+                    origin_counts = current_position
                     print(f"[servo] Titik tengah (90 deg) = {center_counts} counts (posisi motor saat ini).")
                 center = center_counts
+                _drain_jog_queue()  # buang geser yang diklik saat belum terhubung
+                _set_centering_status(connected=True, msg="")
                 target_sweep_min = degrees_to_counts(SWEEP_MIN_DEG, center)  # kiri (30 deg)
                 target_sweep_max = degrees_to_counts(SWEEP_MAX_DEG, center)  # kanan (150 deg)
 
@@ -273,8 +337,8 @@ def run_servo_angle_worker(
                 last_sent_target = center
                 last_command_time = time.monotonic()
 
-                init_angle = counts_to_degrees(current_position, center)
-                ppi_queue.put({"type": "sweep", "angle": init_angle})
+                # Motor STOP: PPI dikunci di 90 deg
+                ppi_queue.put({"type": "sweep", "angle": HOME_DEG})
 
                 scan_target = target_sweep_max
                 was_running = False
@@ -287,6 +351,20 @@ def run_servo_angle_worker(
 
                     # KONDISI MOTOR MATI (STOP / STANDBY)
                     if not is_running:
+                        # Centering: geser antena = geser titik tengah ikut bersama motor
+                        jog = _drain_jog_queue()
+                        if jog:
+                            new_center = apply_jog(center, origin_counts, jog)
+                            wanted = center - jog * COUNTS_PER_DEG
+                            msg = "" if abs(new_center - wanted) < 1 else (
+                                f"Batas geser +-{MAX_JOG_DEG:.0f} deg tercapai.")
+                            center = center_counts = new_center
+                            target_sweep_min = degrees_to_counts(SWEEP_MIN_DEG, center)
+                            target_sweep_max = degrees_to_counts(SWEEP_MAX_DEG, center)
+                            _set_centering_status(
+                                offset_deg=(origin_counts - center) / COUNTS_PER_DEG, msg=msg)
+                            print(f"[servo] Centering: titik tengah (90 deg) = {center} counts")
+
                         desired_target = center
                         now = time.monotonic()
                         if last_sent_target != desired_target or (now - last_command_time > 2.0):
@@ -299,17 +377,17 @@ def run_servo_angle_worker(
                             last_active_mode = None
                             print("[servo] Motor STOP -> Kembali ke posisi awal 90 deg.")
 
-                        # Monitoring sudut riil motor untuk pembaruan garis sweep PPI
+                        # Posisi riil tetap dibaca, tapi sudut PPI dikunci di 90 deg selama STOP
                         pos = read_position(ser, timeout=0.08, stop_event=stop_event)
                         if pos is not None:
                             current_position = pos
-                            deg = counts_to_degrees(current_position, center)
-                            ppi_queue.put({"type": "sweep", "angle": deg})
+                            ppi_queue.put({"type": "sweep", "angle": HOME_DEG})
 
                         time.sleep(POLL_INTERVAL)
                         continue
 
                     # KONDISI MOTOR NYALA (RUNNING)
+                    _drain_jog_queue()  # geser antena hanya berlaku saat STOP
                     if not was_running:
                         was_running = True
                         print(f"[servo] Motor NYALA (MULAI) dari posisi awal 90 deg - Mode: {active_mode}")
@@ -372,6 +450,8 @@ def run_servo_angle_worker(
                 break
 
         except (serial.SerialException, OSError) as e:
+            _set_centering_status(connected=False)
+            _drain_jog_queue()
             now = time.time()
             if now - last_port_retry > 5.0:
                 print(f"[servo] Port {target_port} tidak merespons ({e}). Menjalankan simulasi azimuth...")
@@ -401,13 +481,8 @@ def run_servo_angle_worker(
                         sim_angle = SWEEP_MIN_DEG
                         sim_dir = 1.0
             else:
-                # Motor MATI: kembali dan bertahan di posisi 90 derajat
-                diff = 90.0 - sim_angle
-                if abs(diff) > 0.1:
-                    step = math.copysign(min(abs(diff), sim_speed * dt * 2.0), diff)
-                    sim_angle += step
-                else:
-                    sim_angle = 90.0
+                # Motor MATI: PPI dikunci di 90 derajat
+                sim_angle = HOME_DEG
 
             try:
                 ppi_queue.put_nowait({"type": "sweep", "angle": sim_angle})
@@ -416,4 +491,5 @@ def run_servo_angle_worker(
 
             stop_event.wait(0.04)
 
+    _set_centering_status(connected=False)
     print("[servo] Worker servo controller selesai.")
