@@ -204,21 +204,30 @@ def compute_fft_linear(
 
 def find_peak_metrics(
     frequencies: NDArray[np.float64],
-    magnitudes: NDArray[np.float64]
+    magnitudes: NDArray[np.float64],
+    freq_min_khz: float = 0.0,
 ) -> Tuple[float, float]:
     """Find peak frequency and magnitude from FFT data.
-    
+
+    Bins below ``freq_min_khz`` are skipped: the first bins after DC carry
+    residual offset, 1/f noise and Tx->Rx leakage, not targets.
+
     Args:
         frequencies: Frequency array in kHz
         magnitudes: Magnitude array in dBm
-        
+        freq_min_khz: Low-frequency noise guard in kHz (default: 0, whole spectrum)
+
     Returns:
         Tuple of (peak_frequency, peak_magnitude_dbm)
     """
     if len(magnitudes) == 0:
         return 0.0, 0.0
-        
-    peak_index = np.argmax(magnitudes)
+
+    valid = np.flatnonzero(np.asarray(frequencies) >= freq_min_khz)
+    if len(valid) == 0:
+        return 0.0, 0.0
+
+    peak_index = valid[np.argmax(np.asarray(magnitudes)[valid])]
     peak_freq = float(frequencies[peak_index])
     peak_mag = float(magnitudes[peak_index])
     
@@ -326,6 +335,10 @@ def find_target_extrema(
     if len(peak_idx) == 0:
         # No distinct peak found with prominence, return highest point
         max_idx = np.argmax(filtered_mags)
+        if max_idx == 0 and len(filtered_mags) > 1:
+            # Highest point is the lower band edge: that is the falling skirt of
+            # the near-DC noise lobe, not a target echo.
+            return [], 0.0, 0.0
         highest_freq = float(filtered_freqs[max_idx])
         highest_mag = float(filtered_mags[max_idx])
         highest_range = float((highest_freq * 3.0) / 1000.0)
@@ -487,8 +500,9 @@ def process_raw_channels(
         _, display_mag_ch1 = compute_fft_linear(ch1_ac, sample_rate)
         _, display_mag_ch2 = compute_fft_linear(ch2_ac, sample_rate)
 
-    peak_freq_ch1, peak_mag_ch1 = find_peak_metrics(freqs_ch1, mag_ch1)
-    peak_freq_ch2, peak_mag_ch2 = find_peak_metrics(freqs_ch2, mag_ch2)
+    # Spectrum peak readout ignores the near-DC noise below the min beat frequency
+    peak_freq_ch1, peak_mag_ch1 = find_peak_metrics(freqs_ch1, mag_ch1, freq_min_khz=min_khz)
+    peak_freq_ch2, peak_mag_ch2 = find_peak_metrics(freqs_ch2, mag_ch2, freq_min_khz=min_khz)
 
     # Extract target peaks within configured FMCW beat band
     ch1_target_peaks, target_freq_ch1, target_mag_ch1 = find_target_extrema(

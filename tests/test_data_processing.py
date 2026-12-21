@@ -238,3 +238,47 @@ class TestBandpassAndRange:
         """6000 kHz = 18 km beyond a 15 km display range returns None, not 15 km."""
         dist = calculate_target_distance(self._metrics(6000.0, -60.0), mag_threshold_db=-80.0, max_range=15.0)
         assert dist is None
+
+
+@pytest.mark.unit
+@pytest.mark.signal
+class TestLowFrequencyNoiseFilter:
+    """Peaks at the very start of the spectrum (near DC) are noise, not targets."""
+
+    def test_spectrum_peak_skips_near_dc_noise(self):
+        """A 7 kHz spike (field test, CH0) must not be the spectrum peak readout."""
+        freqs = np.arange(0.0, 1000.0, 1.0)
+        mags = np.full(freqs.shape, -105.0)
+        mags[7] = -85.0     # near-DC noise spike
+        mags[320] = -93.0   # real echo
+        assert find_peak_metrics(freqs, mags)[0] == 7.0
+        assert find_peak_metrics(freqs, mags, freq_min_khz=30.0) == (320.0, -93.0)
+
+    def test_dc_skirt_at_band_edge_is_not_a_target(self):
+        """A spectrum falling monotonically from DC gives no target at the band edge."""
+        freqs = np.arange(0.0, 200.0, 1.0)
+        mags = -80.0 - 0.15 * freqs  # descending skirt, no real peak
+        peaks, top_freq, _ = find_target_extrema(freqs, mags, freq_min_khz=30.0, freq_max_khz=150.0)
+        assert peaks == []
+        assert top_freq == 0.0
+
+    def test_aljabar_sample_with_near_dc_noise(self, sample_rate):
+        """Field test: Aljabar ~0.9-1 km (~320 kHz) next to a stronger 7 kHz noise tone."""
+        n = 20_000
+        t = np.arange(n) / sample_rate
+        rng = np.random.default_rng(0)
+        ch = (
+            300.0 * np.sin(2 * np.pi * 7_000 * t)      # near-DC noise, stronger
+            + 60.0 * np.sin(2 * np.pi * 320_000 * t)   # Aljabar echo
+            + rng.normal(0.0, 2.0, n)
+        ).astype(np.float32)
+
+        _, metrics = process_raw_channels(
+            ch, ch, sample_rate, smooth=False, freq_min_khz=30.0, freq_max_khz=7000.0
+        )
+        assert metrics["ch1"]["peak_freq"] == pytest.approx(320.0, abs=2.0)
+        assert metrics["ch1"]["target_freq"] == pytest.approx(320.0, abs=2.0)
+
+        dist = calculate_target_distance(metrics, mag_threshold_db=-100.0, freq_min_khz=30.0)
+        assert dist == pytest.approx(0.96, abs=0.01)
+        assert 0.9 <= dist <= 1.0
